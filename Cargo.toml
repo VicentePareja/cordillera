@@ -1,0 +1,10 @@
+[package]
+name = "cordillera"
+version = "0.1.0"
+edition = "2021"
+description = "Draws a mountain range in your terminal: a different one for each word"
+license = "MIT"
+repository = "https://github.com/VicentePareja/cordillera"
+
+[profile.release]
+strip = true
