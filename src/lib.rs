@@ -1,4 +1,8 @@
 //! A mountain range for each word: the same word always draws the same mountains.
+//!
+//! The same program is in five more languages, and all of them draw the same, byte by byte.
+//! For that, the arithmetic is only + - * / and sqrt, which IEEE 754 rounds the same everywhere:
+//! sin, exp or pow change their last digit from one language to another.
 
 use std::fmt::Write;
 
@@ -9,7 +13,7 @@ impl Rgb {
     /// From this colour (0.0) to another one (1.0).
     fn mix(self, to: Rgb, t: f64) -> Rgb {
         let t = t.clamp(0.0, 1.0);
-        let f = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t).round() as u8;
+        let f = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t + 0.5).floor() as u8;
         Rgb(f(self.0, to.0), f(self.1, to.1), f(self.2, to.2))
     }
 
@@ -57,9 +61,16 @@ struct Palette {
     haze: Rgb,
 }
 
-/// FNV-1a: turns a word into the number its mountains grow from.
+/// FNV-1a: turns a word into the number its mountains grow from. Capitals are the same as small
+/// letters, from A to Z and from À to Þ (in UTF-8, 0xC3 and then from 0x80 to 0x9E, except ×).
 pub fn seed(word: &str) -> u64 {
-    word.to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+    let (mut hash, mut before) = (0xcbf2_9ce4_8422_2325_u64, 0);
+    for b in word.bytes() {
+        let capital = b.is_ascii_uppercase() || (before == 0xc3 && (0x80..=0x9e).contains(&b) && b != 0x97);
+        hash = (hash ^ if capital { b + 32 } else { b } as u64).wrapping_mul(0x0100_0000_01b3);
+        before = b;
+    }
+    hash
 }
 
 /// SplitMix64 over a seed and a position, as a number from 0.0 to 1.0.
@@ -67,7 +78,17 @@ fn chance(seed: u64, at: i64) -> f64 {
     let mut z = seed.wrapping_add((at as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    (z ^ (z >> 31)) as f64 / u64::MAX as f64
+    ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+}
+
+/// e to the minus x: four terms of its series for a small piece of x, multiplied by itself 1024 times.
+fn fade(x: f64) -> f64 {
+    let s = x / -1024.0;
+    let mut e = 1.0 + s * (1.0 + s / 2.0 * (1.0 + s / 3.0 * (1.0 + s / 4.0)));
+    for _ in 0..10 {
+        e *= e;
+    }
+    e
 }
 
 /// Smooth noise along a line.
@@ -128,14 +149,15 @@ impl Scene {
             let f = y as f64 / (h * 0.72);
             let sky = if f < 0.5 { p.sky[0].mix(p.sky[1], f * 2.0) } else { p.sky[1].mix(p.sky[2], f * 2.0 - 1.0) };
             for x in 0..width {
-                let far = (x as f64 + 0.5 - sun_x).hypot(y as f64 + 0.5 - sun_y);
+                let (dx, dy) = (x as f64 + 0.5 - sun_x, y as f64 + 0.5 - sun_y);
+                let far = (dx * dx + dy * dy).sqrt();
                 let star = night && chance(seed ^ 0x57a5, (y * width + x) as i64) > 0.985;
                 scene.pixels.push(if far < size {
                     p.sun
                 } else if star {
                     sky.mix(p.snow, 0.35 + 0.65 * chance(seed, (y * width + x) as i64))
                 } else {
-                    sky.mix(p.sun, 0.42 * (-(far - size) / (h * 0.16)).exp())
+                    sky.mix(p.sun, 0.42 * fade((far - size) / (h * 0.16)))
                 });
             }
         }
@@ -143,7 +165,10 @@ impl Scene {
         // The ranges, the nearest one last.
         for (i, range) in RANGES.iter().enumerate() {
             let own = seed.wrapping_add(1 + i as u64 * 104_729);
-            let top = |x: f64| range.base + range.rise * ridge(own, x / w * range.peaks + 10.0).powf(1.25);
+            let top = |x: f64| {
+                let r = ridge(own, x / w * range.peaks + 10.0);
+                range.base + range.rise * (r * r.sqrt().sqrt()) // r to the power of 1.25
+            };
             let rock = p.rock.mix(Rgb(0, 0, 0), 0.2 * i as f64).mix(p.haze, range.haze);
             for x in 0..width {
                 let peak = top(x as f64);
